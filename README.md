@@ -5,6 +5,9 @@ The Obsidian plugin for the Adelynn shared vault. Works alongside the Relay plug
 - A feed of recent changes to shared notes and canvases, with who made them and when.
 - Canvas cards get a border in the colour of whoever wrote them.
 - Right-click a card or a note for its edit history and who typed which text.
+- Folder and file icons from Iconize are shared with everyone.
+- Files and folders in the shared folder can be put in your own order (right-click, Move up / Move down).
+- The graph view is drawn from folders. Can be turned off in settings.
 - Authors can be set by hand; those settings and the feed sync through a `_meta` folder in the shared folder.
 
 Recording changes needs Git and only runs on desktop. Phones show the shared feed, borders and history.

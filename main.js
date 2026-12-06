@@ -15,6 +15,15 @@ const MAX_ENTRIES = 600;
 const IGNORED = [/^What Changed\.md$/, /^_changes\//, /^\.vault-history\//, /^\.gitignore$/, /(^|\/)_meta\//];
 const META_FILE = "_meta/Authorship.md";
 const FEED_FILE = "_meta/Feed.md";
+const ICONS_FILE = "_meta/Icons.md";
+const VERSION_FILE = "_meta/Version.md";
+const ORDER_FILE = "_meta/Order.md";
+const ORDER_HEADER = "Order of files and folders. Kept by the Adelynn plugin, best left alone.";
+const GRAPH_SKIP = /(^|[/])_meta[/]/;
+const BRAT_UPDATE = "obsidian42-brat:checkForUpdatesAndUpdate";
+const UPDATE_RETRY_MS = 10 * 60 * 1000;
+const UPDATE_TRIES = 6;
+const ICONS_HEADER = "Icons for folders and files. Kept by the Adelynn plugin, best left alone.";
 const FEED_MAX = 200;
 const FEED_HEADER =
   "This note is managed by the Adelynn plugin. It is the shared feed of recent changes, so phones and friends can see it. It is not meant to be edited by hand.";
@@ -47,6 +56,16 @@ function baseName(path) {
 function folderOf(path) {
   const i = path.lastIndexOf("/");
   return i < 0 ? "" : path.slice(0, i);
+}
+
+function compareVersions(a, b) {
+  const x = String(a).split(".").map(Number);
+  const y = String(b).split(".").map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d) return d;
+  }
+  return 0;
 }
 
 function plural(n, one, many) {
@@ -961,6 +980,10 @@ class SettingsTab extends PluginSettingTab {
       .setName("Author borders")
       .setDesc("Colour canvas cards and connections by who made them.")
       .addToggle((t) => t.setValue(!!p.data.borders).onChange((v) => p.setBorders(v)));
+    new Setting(c)
+      .setName("Folder graph")
+      .setDesc("Draw the graph view from folders.")
+      .addToggle((t) => t.setValue(p.graphOn()).onChange((v) => p.setFolderGraph(v)));
     const people = [...p.relay.directory()].sort((a, b) => String(a[1]).localeCompare(String(b[1])));
     if (people.length) new Setting(c).setName("Colours").setHeading();
     for (const [id, name] of people) {
@@ -1012,6 +1035,15 @@ class WhatsChanged extends Plugin {
           this.addCardMenu(menu, node);
         } catch (e) {
           this.log("card menu failed: " + e);
+        }
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on("canvas:edge-menu", (menu, edge) => {
+        try {
+          this.addEdgeMenu(menu, edge);
+        } catch (e) {
+          this.log("arrow menu failed: " + e);
         }
       })
     );
@@ -1097,7 +1129,26 @@ class WhatsChanged extends Plugin {
       this.registerEvent(this.app.vault.on("delete", touch));
       this.registerEvent(this.app.vault.on("rename", touch));
       this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.renamed(file, oldPath)));
+      this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.orderRenamed(file, oldPath)));
+      const hook = () => {
+        this.patchExplorer();
+        this.patchGraphs();
+      };
+      this.registerEvent(this.app.workspace.on("layout-change", hook));
+      hook();
+      this.registerEvent(
+        this.app.workspace.on("file-menu", (menu, file) => {
+          try {
+            this.addOrderMenu(menu, file);
+          } catch (e) {
+            this.log("order menu failed: " + e);
+          }
+        })
+      );
       this.registerInterval(window.setInterval(() => this.refreshBorders(), 4000));
+      this.registerInterval(window.setInterval(() => this.syncIcons(), 5000));
+      this.registerInterval(window.setInterval(() => this.checkVersion(), 60000));
+      window.setTimeout(() => this.checkVersion(), 8000);
       this.registerInterval(window.setInterval(() => this.baselineMissing(), 60000));
       this.registerInterval(
         window.setInterval(() => {
@@ -1114,6 +1165,8 @@ class WhatsChanged extends Plugin {
     window.clearTimeout(this.quietTimer);
     window.clearTimeout(this.maxTimer);
     this.clearBorders();
+    this.unpatchExplorer();
+    this.unpatchGraphs();
     this.data.lastQuit = Date.now();
     this.persist();
   }
@@ -1264,6 +1317,18 @@ class WhatsChanged extends Plugin {
         this.refreshBorders();
       }, 500);
     }
+    if (path.endsWith("/" + ORDER_FILE)) {
+      window.clearTimeout(this.orderTimer);
+      this.orderTimer = window.setTimeout(() => this.loadOrder(), 500);
+    }
+    if (path.endsWith("/" + VERSION_FILE)) {
+      window.clearTimeout(this.versionTimer);
+      this.versionTimer = window.setTimeout(() => this.checkVersion(), 1500);
+    }
+    if (path.endsWith("/" + ICONS_FILE)) {
+      window.clearTimeout(this.iconTimer);
+      this.iconTimer = window.setTimeout(() => this.syncIcons(), 800);
+    }
     if (path.endsWith("/" + FEED_FILE)) {
       window.clearTimeout(this.feedTimer);
       this.feedTimer = window.setTimeout(async () => {
@@ -1287,6 +1352,7 @@ class WhatsChanged extends Plugin {
     try {
       await this.loadOverrides();
       await this.loadFeed();
+      await this.loadOrder();
       this.refreshView();
       if (!this.canRecord) {
         this.refreshBorders();
@@ -1741,7 +1807,18 @@ class WhatsChanged extends Plugin {
     const path = canvas && canvas.view && canvas.view.file && canvas.view.file.path;
     if (!path || !this.relay.isShared(path) || !canvas.selection) return;
     const ids = [...canvas.selection].filter((item) => item && item.nodeEl).map((item) => item.id);
-    if (!ids.length) return;
+    const edgeIds = [...canvas.selection].filter((item) => item && !item.nodeEl && item.path).map((item) => item.id);
+    if (!ids.length) {
+      if (edgeIds.length && this.canSetAuthor(path)) {
+        menu.addItem((i) =>
+          i
+            .setTitle("Set author for " + plural(edgeIds.length, "arrow"))
+            .setIcon("user-pen")
+            .onClick(() => new AuthorPicker(this, (userId) => this.setAuthor(path, edgeIds, userId)).open())
+        );
+      }
+      return;
+    }
     menu.addItem((i) =>
       i
         .setTitle("Move " + plural(ids.length, "card") + " to canvas")
@@ -1751,9 +1828,36 @@ class WhatsChanged extends Plugin {
     if (this.canSetAuthor(path)) {
       menu.addItem((i) =>
         i
-          .setTitle("Set author for " + plural(ids.length, "card"))
+          .setTitle("Set author for " + plural(ids.length, "card") + (edgeIds.length ? " and " + plural(edgeIds.length, "arrow") : ""))
           .setIcon("user-pen")
-          .onClick(() => new AuthorPicker(this, (userId) => this.setAuthor(path, ids, userId)).open())
+          .onClick(() => new AuthorPicker(this, (userId) => this.setAuthor(path, ids.concat(edgeIds), userId)).open())
+      );
+    }
+  }
+
+  // Who added an arrow: a hand-set author wins, otherwise whoever drew it.
+  edgeAuthor(info, cmap, id) {
+    const set = this.setFor(info.obj.guid, id);
+    if (set) return set.u;
+    if (!info.doc.share.has("edges")) return null;
+    const m = this.relay.mapItemInfo(info.doc.getMap("edges"), id, cmap, null);
+    return m ? m.placedBy || m.lastBy : null;
+  }
+
+  addEdgeMenu(menu, edge) {
+    const view = edge.canvas && edge.canvas.view;
+    const path = view && view.file && view.file.path;
+    if (!path || !this.relay.isShared(path)) return;
+    const info = this.relay.docFor(path);
+    const who = info ? this.edgeAuthor(info, this.relay.clientMap(info.doc), edge.id) : null;
+    menu.addSeparator();
+    menu.addItem((i) => i.setTitle("Added by " + (who ? this.userName(who) : "N/A")).setIcon("user").setDisabled(true));
+    if (this.canSetAuthor(path)) {
+      menu.addItem((i) =>
+        i
+          .setTitle("Set author")
+          .setIcon("user-pen")
+          .onClick(() => new AuthorPicker(this, (userId) => this.setAuthor(path, [edge.id], userId)).open())
       );
     }
   }
@@ -2498,6 +2602,491 @@ class WhatsChanged extends Plugin {
     return this._root;
   }
 
+  // ---- icons: folder and file icons from the Iconize plugin, shared through
+  // a note in each shared folder. One line per change, newest wins.
+
+  iconize() {
+    const iz = this.app.plugins.plugins["obsidian-icon-folder"];
+    return iz && typeof iz.getData === "function" && typeof iz.addFolderIcon === "function" ? iz : null;
+  }
+
+  async readIcons(folder) {
+    const map = new Map();
+    const file = this.app.vault.getAbstractFileByPath(folder.path + "/" + ICONS_FILE);
+    if (!(file instanceof TFile)) return null;
+    const text = await this.app.vault.read(file);
+    for (const line of text.split("\n")) {
+      if (line[0] !== "{") continue;
+      let r;
+      try {
+        r = JSON.parse(line);
+      } catch (e) {
+        continue;
+      }
+      if (typeof r.p !== "string") continue;
+      const old = map.get(r.p);
+      if (!old || (r.at || 0) >= (old.at || 0)) map.set(r.p, r);
+    }
+    return map;
+  }
+
+  async appendIcons(folder, records) {
+    const fence = String.fromCharCode(96).repeat(3);
+    const lines = records.map((r) => JSON.stringify(r)).join("\n");
+    const path = folder.path + "/" + ICONS_FILE;
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (file instanceof TFile) {
+      const text = await this.app.vault.read(file);
+      const at = text.lastIndexOf("\n" + fence);
+      const body = at >= 0 ? text.slice(0, at) + "\n" + lines + text.slice(at) : text + "\n" + lines + "\n";
+      await this.app.vault.modify(file, body);
+    } else {
+      await this.ensureFolder(folder.path + "/" + ICONS_FILE.split("/")[0]);
+      await this.app.vault.create(path, ICONS_HEADER + "\n\n" + fence + "json\n" + lines + "\n" + fence + "\n");
+    }
+  }
+
+  showIcon(iz, path, icon) {
+    try {
+      const sel = '[data-path="' + CSS.escape(path) + '"]';
+      if (!document.querySelector(sel)) return;
+      const dom = iz.api && iz.api.util && iz.api.util.dom;
+      if (!dom) return;
+      if (icon) dom.createIconNode(iz, path, icon);
+      else dom.removeIconInPath(path);
+    } catch (e) {
+      this.log("icon draw failed: " + e);
+    }
+  }
+
+  async syncIcons() {
+    if (this.iconBusy) return;
+    const iz = this.iconize();
+    if (!iz) return;
+    this.iconBusy = true;
+    try {
+      const base = this.data.iconBase || (this.data.iconBase = {});
+      let dirty = false;
+      let drew = false;
+      for (const folder of this.relay.folders()) {
+        const root = folder.path;
+        if (!root || !this.app.vault.getAbstractFileByPath(root)) continue;
+        const shared = (await this.readIcons(folder)) || new Map();
+        const data = iz.getData();
+        const local = new Map();
+        for (const [full, v] of Object.entries(data)) {
+          if (full === "settings") continue;
+          if (full !== root && !full.startsWith(root + "/")) continue;
+          const name = v && typeof v === "object" ? v.iconName : v;
+          if (typeof name === "string" && name) local.set(full === root ? "" : full.slice(root.length + 1), name);
+        }
+        const publish = [];
+        const rels = new Set([...local.keys(), ...shared.keys()]);
+        for (const full of Object.keys(base)) {
+          if (full === root) rels.add("");
+          else if (full.startsWith(root + "/")) rels.add(full.slice(root.length + 1));
+        }
+        for (const rel of rels) {
+          const full = rel ? root + "/" + rel : root;
+          const mine = local.get(rel) || "";
+          const rec = shared.get(rel);
+          const theirs = rec ? rec.i || "" : null;
+          const was = base[full];
+          let take = false;
+          let send = false;
+          if (was === undefined) {
+            if (rec) take = theirs !== mine;
+            else if (mine) send = true;
+            else continue;
+          } else if (mine !== was) {
+            send = theirs !== mine;
+          } else if (rec) {
+            take = theirs !== was;
+          } else if (mine) {
+            send = true;
+          }
+          let now = mine;
+          if (take) {
+            if (theirs) iz.addFolderIcon(full, theirs);
+            else iz.removeFolderIcon(full);
+            this.showIcon(iz, full, theirs);
+            drew = true;
+            now = theirs;
+          } else if (send) {
+            publish.push({ p: rel, i: mine || null, by: this.relay.myId(), at: Date.now() });
+          }
+          if (base[full] !== now) {
+            base[full] = now;
+            dirty = true;
+          }
+        }
+        if (publish.length) {
+          await this.appendIcons(folder, publish);
+          this.log("shared " + plural(publish.length, "icon"));
+        }
+      }
+      if (drew && typeof iz.notifyPlugins === "function") iz.notifyPlugins();
+      if (dirty) await this.persist();
+    } catch (e) {
+      if (!this._iconErrorLogged) {
+        this._iconErrorLogged = true;
+        this.log("icons failed: " + (e.stack || e));
+      }
+    } finally {
+      this.iconBusy = false;
+    }
+  }
+
+  // ---- updates: each shared folder keeps a note of the newest plugin
+  // version anyone is running. A device that is behind asks BRAT to update.
+
+  async checkVersion() {
+    if (this.versionBusy) return;
+    this.versionBusy = true;
+    try {
+      const mine = this.manifest.version;
+      let newest = mine;
+      for (const folder of this.relay.folders()) {
+        if (!folder.path || !this.app.vault.getAbstractFileByPath(folder.path)) continue;
+        const path = folder.path + "/" + VERSION_FILE;
+        const file = this.app.vault.getAbstractFileByPath(path);
+        let top = null;
+        if (file instanceof TFile) {
+          for (const line of (await this.app.vault.read(file)).split("\n")) {
+            const v = line.trim();
+            if (/^[0-9]+([.][0-9]+)*$/.test(v) && (!top || compareVersions(v, top) > 0)) top = v;
+          }
+        }
+        if (top && compareVersions(top, newest) > 0) newest = top;
+        if (!top || compareVersions(mine, top) > 0) {
+          const body = "Newest Adelynn plugin version in use. Kept by the plugin.\n\n" + mine + "\n";
+          if (file instanceof TFile) await this.app.vault.modify(file, body);
+          else {
+            await this.ensureFolder(folder.path + "/" + VERSION_FILE.split("/")[0]);
+            await this.app.vault.create(path, body);
+          }
+        }
+      }
+      if (compareVersions(newest, mine) <= 0) return;
+      const t = this.data.updateTry && this.data.updateTry.v === newest ? this.data.updateTry : { v: newest, n: 0, at: 0 };
+      if (t.n >= UPDATE_TRIES || Date.now() - t.at < UPDATE_RETRY_MS) return;
+      if (!this.app.commands.findCommand(BRAT_UPDATE)) return;
+      t.n++;
+      t.at = Date.now();
+      this.data.updateTry = t;
+      await this.persist();
+      this.log("version " + newest + " is out, asking BRAT to update");
+      this.app.commands.executeCommandById(BRAT_UPDATE);
+    } catch (e) {
+      this.log("version check failed: " + (e.stack || e));
+    } finally {
+      this.versionBusy = false;
+    }
+  }
+
+  // ---- order: a hand-picked order for files and folders inside a shared
+  // folder, kept in a synced note. One line per change, newest wins.
+
+  async loadOrder() {
+    const order = new Map();
+    for (const folder of this.relay.folders()) {
+      const root = folder.path;
+      const file = root ? this.app.vault.getAbstractFileByPath(root + "/" + ORDER_FILE) : null;
+      if (!(file instanceof TFile)) continue;
+      let text = "";
+      try {
+        text = await this.app.vault.read(file);
+      } catch (e) {
+        continue;
+      }
+      const latest = new Map();
+      for (const line of text.split("\n")) {
+        if (line[0] !== "{") continue;
+        let r;
+        try {
+          r = JSON.parse(line);
+        } catch (e) {
+          continue;
+        }
+        if (typeof r.d !== "string") continue;
+        const old = latest.get(r.d);
+        if (!old || (r.at || 0) >= (old.at || 0)) latest.set(r.d, r);
+      }
+      for (const [d, r] of latest) {
+        if (Array.isArray(r.o) && r.o.length) order.set(d ? root + "/" + d : root, r.o);
+      }
+    }
+    this.order = order;
+    this.resortExplorers();
+  }
+
+  async appendOrder(folder, record) {
+    const fence = String.fromCharCode(96).repeat(3);
+    const line = JSON.stringify(record);
+    const path = folder.path + "/" + ORDER_FILE;
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (file instanceof TFile) {
+      const text = await this.app.vault.read(file);
+      const at = text.lastIndexOf("\n" + fence);
+      const body = at >= 0 ? text.slice(0, at) + "\n" + line + text.slice(at) : text + "\n" + line + "\n";
+      await this.app.vault.modify(file, body);
+    } else {
+      await this.ensureFolder(folder.path + "/" + ORDER_FILE.split("/")[0]);
+      await this.app.vault.create(path, ORDER_HEADER + "\n\n" + fence + "json\n" + line + "\n" + fence + "\n");
+    }
+    await this.loadOrder();
+  }
+
+  // Puts the listed names first, in their listed order. The rest keep
+  // whatever order Obsidian gave them.
+  applyOrder(folder, items) {
+    const names = this.order && folder ? this.order.get(folder.path) : null;
+    if (!names) return items;
+    const rank = new Map(names.map((n, i) => [n, i]));
+    const at = (item) => (item && item.file && rank.has(item.file.name) ? rank.get(item.file.name) : Infinity);
+    return items
+      .map((item, i) => ({ item, i, r: at(item) }))
+      .sort((a, b) => (a.r === b.r ? a.i - b.i : a.r - b.r))
+      .map((x) => x.item);
+  }
+
+  explorers() {
+    return this.app.workspace
+      .getLeavesOfType("file-explorer")
+      .map((leaf) => leaf.view)
+      .filter((view) => view && typeof view.getSortedFolderItems === "function");
+  }
+
+  // Obsidian has no setting for this, so the file list's own sorting is
+  // wrapped. Undone when the plugin is turned off.
+  patchExplorer() {
+    if (this.explorerPatch) return;
+    const view = this.explorers()[0];
+    if (!view) return;
+    const proto = Object.getPrototypeOf(view);
+    const original = proto.getSortedFolderItems;
+    const plugin = this;
+    proto.getSortedFolderItems = function (folder) {
+      const items = original.call(this, folder);
+      try {
+        return plugin.applyOrder(folder, items);
+      } catch (e) {
+        return items;
+      }
+    };
+    this.explorerPatch = { proto, original };
+    this.resortExplorers();
+  }
+
+  unpatchExplorer() {
+    if (!this.explorerPatch) return;
+    this.explorerPatch.proto.getSortedFolderItems = this.explorerPatch.original;
+    this.explorerPatch = null;
+    this.resortExplorers();
+  }
+
+  resortExplorers() {
+    for (const view of this.explorers()) {
+      if (typeof view.requestSort === "function") view.requestSort();
+    }
+  }
+
+  // The names in a folder, in the order they show right now.
+  shownOrder(parent) {
+    const view = this.explorers()[0];
+    if (view) {
+      const names = view
+        .getSortedFolderItems(parent)
+        .map((item) => item && item.file && item.file.name)
+        .filter(Boolean);
+      if (names.length) return names;
+    }
+    return parent.children.map((f) => f.name);
+  }
+
+  canOrder(file) {
+    const parent = file && file.parent;
+    if (!parent || !this.explorerPatch) return null;
+    const folder = this.relay.folderFor(file.path);
+    if (!folder || !folder.path) return null;
+    if (parent.path !== folder.path && !parent.path.startsWith(folder.path + "/")) return null;
+    return folder;
+  }
+
+  addOrderMenu(menu, file) {
+    const folder = this.canOrder(file);
+    if (!folder) return;
+    const parent = file.parent;
+    const names = this.shownOrder(parent);
+    const at = names.indexOf(file.name);
+    if (at < 0) return;
+    const move = (to) => {
+      const next = names.slice();
+      next.splice(at, 1);
+      next.splice(to, 0, file.name);
+      this.saveOrder(folder, parent, next);
+    };
+    if (at > 0) {
+      menu.addItem((i) => i.setTitle("Move up").setIcon("arrow-up").onClick(() => move(at - 1)));
+      menu.addItem((i) => i.setTitle("Move to top").setIcon("arrow-up-to-line").onClick(() => move(0)));
+    }
+    if (at < names.length - 1) {
+      menu.addItem((i) => i.setTitle("Move down").setIcon("arrow-down").onClick(() => move(at + 1)));
+      menu.addItem((i) => i.setTitle("Move to bottom").setIcon("arrow-down-to-line").onClick(() => move(names.length - 1)));
+    }
+    if (this.order && this.order.has(parent.path)) {
+      menu.addItem((i) => i.setTitle("Reset order here").setIcon("rotate-ccw").onClick(() => this.saveOrder(folder, parent, null)));
+    }
+  }
+
+  async saveOrder(folder, parent, names) {
+    try {
+      const d = parent.path === folder.path ? "" : parent.path.slice(folder.path.length + 1);
+      await this.appendOrder(folder, { d, o: names, by: this.relay.myId(), at: Date.now() });
+    } catch (e) {
+      this.log("order failed: " + (e.stack || e));
+      new Notice("Couldn't change the order");
+    }
+  }
+
+  // Keeps a renamed file or folder in its place.
+  orderRenamed(file, oldPath) {
+    const parent = file.parent;
+    if (!parent || !this.order) return;
+    const oldName = oldPath.slice(oldPath.lastIndexOf("/") + 1);
+    const oldParent = oldPath.includes("/") ? oldPath.slice(0, oldPath.lastIndexOf("/")) : "/";
+    if (oldParent !== parent.path || oldName === file.name) return;
+    const names = this.order.get(parent.path);
+    if (!names || !names.includes(oldName) || names.includes(file.name)) return;
+    const folder = this.relay.folderFor(file.path);
+    if (!folder || !folder.path) return;
+    this.saveOrder(
+      folder,
+      parent,
+      names.map((n) => (n === oldName ? file.name : n))
+    );
+  }
+
+  // ---- graph: the graph view drawn from folders, not links. Each folder
+  // is a hub joined to what is inside it.
+
+  graphOn() {
+    return this.data.folderGraph !== false;
+  }
+
+  setFolderGraph(on) {
+    this.data.folderGraph = !!on;
+    this.persist();
+    if (on) this.patchGraphs();
+    else this.unpatchGraphs();
+  }
+
+  patchGraphs() {
+    if (!this.graphOn()) return;
+    for (const leaf of this.app.workspace.getLeavesOfType("graph")) {
+      const view = leaf.view;
+      const renderer = view && view.renderer;
+      if (!renderer || typeof renderer.setData !== "function" || renderer._adelynn) continue;
+      const plugin = this;
+      const saved = { setData: renderer.setData, onNodeClick: renderer.onNodeClick, onNodeHover: renderer.onNodeHover, folders: new Set() };
+      renderer._adelynn = saved;
+      renderer.setData = function (data) {
+        let next = data;
+        try {
+          next = plugin.folderGraphData(data, view, saved);
+        } catch (e) {
+          plugin.log("graph failed: " + (e.stack || e));
+        }
+        return saved.setData.call(this, next);
+      };
+      renderer.onNodeClick = function (ev, id, type) {
+        if (saved.folders.has(id)) {
+          plugin.revealFolder(id);
+          return;
+        }
+        if (saved.onNodeClick) return saved.onNodeClick.call(this, ev, id, type);
+      };
+      renderer.onNodeHover = function (ev, id, type) {
+        if (saved.folders.has(id)) return;
+        if (saved.onNodeHover) return saved.onNodeHover.call(this, ev, id, type);
+      };
+      this.redrawGraph(view);
+    }
+  }
+
+  unpatchGraphs() {
+    for (const leaf of this.app.workspace.getLeavesOfType("graph")) {
+      const view = leaf.view;
+      const renderer = view && view.renderer;
+      const saved = renderer && renderer._adelynn;
+      if (!saved) continue;
+      renderer.setData = saved.setData;
+      renderer.onNodeClick = saved.onNodeClick;
+      renderer.onNodeHover = saved.onNodeHover;
+      delete renderer._adelynn;
+      this.redrawGraph(view);
+    }
+  }
+
+  redrawGraph(view) {
+    try {
+      if (view.dataEngine && typeof view.dataEngine.render === "function") view.dataEngine.render();
+    } catch (e) {
+      this.log("graph redraw failed: " + e);
+    }
+  }
+
+  folderGraphData(data, view, saved) {
+    const vault = this.app.vault;
+    const nodes = {};
+    const folders = new Set();
+    const rootId = vault.getName();
+    const add = (file, type, color) => {
+      if (GRAPH_SKIP.test(file.path)) return;
+      const node = { type, links: {} };
+      if (color) node.color = color;
+      nodes[file.path] = node;
+      let child = file.path;
+      let folder = file.parent;
+      while (folder) {
+        const id = folder.isRoot() ? rootId : folder.path;
+        if (!nodes[id]) {
+          nodes[id] = { type: "tag", links: {} };
+          folders.add(id);
+        }
+        nodes[id].links[child] = true;
+        child = id;
+        folder = folder.parent;
+      }
+    };
+    for (const id of Object.keys((data && data.nodes) || {})) {
+      const n = data.nodes[id];
+      if (n.type === "tag" || n.type === "unresolved") continue;
+      const file = vault.getAbstractFileByPath(id);
+      if (file instanceof TFile) add(file, n.type, n.color);
+    }
+    const filtered = view.dataEngine && view.dataEngine.hasFilter;
+    if (!filtered) {
+      for (const file of vault.getFiles()) {
+        if (file.extension === "canvas" && !nodes[file.path]) add(file, "attachment", null);
+      }
+    }
+    saved.folders = folders;
+    return Object.assign({}, data, { nodes });
+  }
+
+  revealFolder(id) {
+    try {
+      const folder = id === this.app.vault.getName() ? null : this.app.vault.getAbstractFileByPath(id);
+      const view = this.explorers()[0];
+      if (!folder || !view || typeof view.revealInFolder !== "function") return;
+      this.app.workspace.revealLeaf(view.leaf);
+      view.revealInFolder(folder);
+    } catch (e) {
+      this.log("reveal failed: " + e);
+    }
+  }
+
   // ---- canvas borders
 
   setBorders(on) {
@@ -2552,13 +3141,11 @@ class WhatsChanged extends Plugin {
           if (el.style.getPropertyValue("--wc-border") !== css) el.style.setProperty("--wc-border", css);
           if (!el.classList.contains("wc-authored")) el.classList.add("wc-authored");
         });
-        if (canvas.edges && info.doc.share.has("edges")) {
-          const yedges = info.doc.getMap("edges");
+        if (canvas.edges) {
           canvas.edges.forEach((edge, id) => {
             const el = edge.path && edge.path.display;
             if (!el) return;
-            const m = this.relay.mapItemInfo(yedges, id, cmap, null);
-            const who = m && (m.placedBy || m.lastBy);
+            const who = this.edgeAuthor(info, cmap, id);
             if (!who) return;
             const color = this.colorForUser(who);
             if (el.dataset.wcStroke !== color) {
