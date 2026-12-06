@@ -7,7 +7,8 @@ The Obsidian plugin for the Adelynn shared vault. Works alongside the Relay plug
 - Right-click a card or a note for its edit history and who typed which text.
 - Folder and file icons from Iconize are shared with everyone.
 - Files and folders in the shared folder can be put in your own order (right-click, Move up / Move down).
-- The graph view is drawn from folders. Can be turned off in settings.
+- The graph view is drawn from folders, with icons, file type marks and a colour per folder (right-click, Set graph colour). Private folders are hidden unless switched on. Can be turned off in settings.
+- Canvases and notes get a small type mark in the file list.
 - Images pasted or dropped into shared notes and canvases are saved inside the shared folder.
 - The `_meta` folder is hidden from the file list. Can be shown in settings.
 - Authors can be set by hand; those settings and the feed sync through a `_meta` folder in the shared folder.

@@ -21,6 +21,17 @@ const ORDER_FILE = "_meta/Order.md";
 const IMAGES_DIR = "_meta/Images";
 const ATTACH_BAD = ["/", String.fromCharCode(92), ":", "*", "?", '"', "<", ">", "|", "#", "^", "[", "]"];
 const ORDER_HEADER = "Order of files and folders. Kept by the Adelynn plugin, best left alone.";
+const BADGES = { canvas: { color: "#3f9142" }, doc: { color: "#2f7dd1" }, other: { color: "#8a8f98" } };
+const GLYPHS = {
+  canvas: '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
+  doc: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+};
+const GRAPH_LABEL_MAX = 26;
+const GRAPH_FILE = "_meta/Graph.md";
+const GRAPH_HEADER = "Colours for the graph view. Kept by the Adelynn plugin, best left alone.";
 const GRAPH_SKIP = /(^|[/])_meta[/]/;
 const BRAT_UPDATE = "obsidian42-brat:checkForUpdatesAndUpdate";
 const UPDATE_RETRY_MS = 10 * 60 * 1000;
@@ -649,6 +660,38 @@ class NoteHistoryModal extends Modal {
   }
 }
 
+class GraphColorModal extends Modal {
+  constructor(plugin, path) {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.path = path;
+  }
+
+  onOpen() {
+    const p = this.plugin;
+    this.titleEl.setText("Graph colour");
+    const current = p.graphColorFor(this.path);
+    let picked = current || "#8a8f98";
+    new Setting(this.contentEl).setName(baseName(this.path)).addColorPicker((cp) => cp.setValue(picked).onChange((v) => (picked = v)));
+    const row = this.contentEl.createDiv({ cls: "wc-modal-buttons" });
+    if (current) {
+      row.createEl("button", { text: "Clear" }).addEventListener("click", () => {
+        this.close();
+        p.setGraphColor(this.path, null);
+      });
+    }
+    row.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.close());
+    row.createEl("button", { text: "Save", cls: "mod-cta" }).addEventListener("click", () => {
+      this.close();
+      p.setGraphColor(this.path, picked);
+    });
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
 class ConfirmModal extends Modal {
   constructor(app, title, body, confirmLabel, onConfirm) {
     super(app);
@@ -1147,6 +1190,7 @@ class WhatsChanged extends Plugin {
         this.app.workspace.on("file-menu", (menu, file) => {
           try {
             this.addOrderMenu(menu, file);
+            this.addGraphColorMenu(menu, file);
           } catch (e) {
             this.log("order menu failed: " + e);
           }
@@ -1189,6 +1233,26 @@ class WhatsChanged extends Plugin {
     } catch (e) {
       /* ignore */
     }
+  }
+
+  // Settings live beside the plugin folder, not in it, so that an update
+  // which replaces the folder does not wipe them.
+  dataPath() {
+    return this.app.vault.configDir + "/adelynn.json";
+  }
+
+  async loadData() {
+    try {
+      const adapter = this.app.vault.adapter;
+      if (await adapter.exists(this.dataPath())) return JSON.parse(await adapter.read(this.dataPath()));
+    } catch (e) {
+      /* fall back to the old place */
+    }
+    return super.loadData();
+  }
+
+  async saveData(data) {
+    await this.app.vault.adapter.write(this.dataPath(), JSON.stringify(data));
   }
 
   async persist() {
@@ -1325,6 +1389,10 @@ class WhatsChanged extends Plugin {
         this.refreshBorders();
       }, 500);
     }
+    if (path.endsWith("/" + GRAPH_FILE)) {
+      window.clearTimeout(this.graphColorTimer);
+      this.graphColorTimer = window.setTimeout(() => this.loadGraphColors(), 500);
+    }
     if (path.endsWith("/" + ORDER_FILE)) {
       window.clearTimeout(this.orderTimer);
       this.orderTimer = window.setTimeout(() => this.loadOrder(), 500);
@@ -1361,6 +1429,7 @@ class WhatsChanged extends Plugin {
       await this.loadOverrides();
       await this.loadFeed();
       await this.loadOrder();
+      await this.loadGraphColors();
       this.refreshView();
       if (!this.canRecord) {
         this.refreshBorders();
@@ -2654,13 +2723,13 @@ class WhatsChanged extends Plugin {
     }
   }
 
-  showIcon(iz, path, icon) {
+  showIcon(iz, path, icon, color) {
     try {
       const sel = '[data-path="' + CSS.escape(path) + '"]';
       if (!document.querySelector(sel)) return;
       const dom = iz.api && iz.api.util && iz.api.util.dom;
       if (!dom) return;
-      if (icon) dom.createIconNode(iz, path, icon);
+      if (icon) dom.createIconNode(iz, path, icon, color ? { color } : undefined);
       else dom.removeIconInPath(path);
     } catch (e) {
       this.log("icon draw failed: " + e);
@@ -2686,7 +2755,8 @@ class WhatsChanged extends Plugin {
           if (full === "settings") continue;
           if (full !== root && !full.startsWith(root + "/")) continue;
           const name = v && typeof v === "object" ? v.iconName : v;
-          if (typeof name === "string" && name) local.set(full === root ? "" : full.slice(root.length + 1), name);
+          const tone = v && typeof v === "object" && typeof v.iconColor === "string" && v.iconColor ? "|" + v.iconColor : "";
+          if (typeof name === "string" && name) local.set(full === root ? "" : full.slice(root.length + 1), name + tone);
         }
         const publish = [];
         const rels = new Set([...local.keys(), ...shared.keys()]);
@@ -2698,7 +2768,7 @@ class WhatsChanged extends Plugin {
           const full = rel ? root + "/" + rel : root;
           const mine = local.get(rel) || "";
           const rec = shared.get(rel);
-          const theirs = rec ? rec.i || "" : null;
+          const theirs = rec ? (rec.i ? rec.i + (rec.c ? "|" + rec.c : "") : "") : null;
           const was = base[full];
           let take = false;
           let send = false;
@@ -2715,13 +2785,24 @@ class WhatsChanged extends Plugin {
           }
           let now = mine;
           if (take) {
-            if (theirs) iz.addFolderIcon(full, theirs);
-            else iz.removeFolderIcon(full);
-            this.showIcon(iz, full, theirs);
+            const cut = theirs.indexOf("|");
+            const name = cut < 0 ? theirs : theirs.slice(0, cut);
+            const tone = cut < 0 ? null : theirs.slice(cut + 1);
+            if (name) {
+              iz.addFolderIcon(full, name);
+              if (tone) {
+                iz.getData()[full] = { iconName: name, iconColor: tone };
+                if (typeof iz.saveIconFolderData === "function") iz.saveIconFolderData();
+              }
+            } else iz.removeFolderIcon(full);
+            this.showIcon(iz, full, name, tone);
             drew = true;
             now = theirs;
           } else if (send) {
-            publish.push({ p: rel, i: mine || null, by: this.relay.myId(), at: Date.now() });
+            const cut = mine.indexOf("|");
+            const record = { p: rel, i: (cut < 0 ? mine : mine.slice(0, cut)) || null, by: this.relay.myId(), at: Date.now() };
+            if (cut >= 0) record.c = mine.slice(cut + 1);
+            publish.push(record);
           }
           if (base[full] !== now) {
             base[full] = now;
@@ -3032,6 +3113,103 @@ class WhatsChanged extends Plugin {
     this.attachPatch = null;
   }
 
+  // ---- graph colours: a colour picked for a folder or file in the graph.
+  // Shared ones live in a synced note, private ones stay on this device.
+
+  async loadGraphColors() {
+    const colors = new Map();
+    for (const folder of this.relay.folders()) {
+      const root = folder.path;
+      const file = root ? this.app.vault.getAbstractFileByPath(root + "/" + GRAPH_FILE) : null;
+      if (!(file instanceof TFile)) continue;
+      let text = "";
+      try {
+        text = await this.app.vault.read(file);
+      } catch (e) {
+        continue;
+      }
+      const latest = new Map();
+      for (const line of text.split("\n")) {
+        if (line[0] !== "{") continue;
+        let r;
+        try {
+          r = JSON.parse(line);
+        } catch (e) {
+          continue;
+        }
+        if (typeof r.p !== "string") continue;
+        const old = latest.get(r.p);
+        if (!old || (r.at || 0) >= (old.at || 0)) latest.set(r.p, r);
+      }
+      for (const [p, r] of latest) {
+        if (typeof r.c === "string" && r.c) colors.set(p ? root + "/" + p : root, r.c);
+      }
+    }
+    this.graphColors = colors;
+  }
+
+  graphColorFor(path) {
+    const shared = this.graphColors && this.graphColors.get(path);
+    if (shared) return shared;
+    const local = this.data.graphColors && this.data.graphColors[path];
+    return local || null;
+  }
+
+  async setGraphColor(path, color) {
+    try {
+      const folder = this.relay.folderFor(path);
+      if (folder && folder.path) {
+        const fence = String.fromCharCode(96).repeat(3);
+        const rel = path === folder.path ? "" : path.slice(folder.path.length + 1);
+        const line = JSON.stringify({ p: rel, c: color || null, by: this.relay.myId(), at: Date.now() });
+        const target = folder.path + "/" + GRAPH_FILE;
+        const file = this.app.vault.getAbstractFileByPath(target);
+        if (file instanceof TFile) {
+          const text = await this.app.vault.read(file);
+          const at = text.lastIndexOf("\n" + fence);
+          const body = at >= 0 ? text.slice(0, at) + "\n" + line + text.slice(at) : text + "\n" + line + "\n";
+          await this.app.vault.modify(file, body);
+        } else {
+          await this.ensureFolder(folder.path + "/" + GRAPH_FILE.split("/")[0]);
+          await this.app.vault.create(target, GRAPH_HEADER + "\n\n" + fence + "json\n" + line + "\n" + fence + "\n");
+        }
+        await this.loadGraphColors();
+      } else {
+        this.data.graphColors = this.data.graphColors || {};
+        if (color) this.data.graphColors[path] = color;
+        else delete this.data.graphColors[path];
+        await this.persist();
+      }
+    } catch (e) {
+      this.log("graph colour failed: " + (e.stack || e));
+      new Notice("Couldn't set the colour");
+    }
+  }
+
+  addGraphColorMenu(menu, file) {
+    if (!file || !file.path || !this.graphOn() || isIgnored(file.path)) return;
+    menu.addItem((i) =>
+      i
+        .setTitle("Set graph colour")
+        .setIcon("palette")
+        .onClick(() => new GraphColorModal(this, file.path).open())
+    );
+    // Sit right under Iconize's own colour item when it is there.
+    try {
+      const items = menu.items;
+      if (!Array.isArray(items)) return;
+      const mine = items[items.length - 1];
+      const at = items.findIndex((it) => it && it.titleEl && /colou?r of icon/i.test(it.titleEl.textContent || ""));
+      if (at >= 0 && at < items.length - 2) {
+        items.pop();
+        items.splice(at + 1, 0, mine);
+        if (items[at].section !== undefined) mine.section = items[at].section;
+      }
+    } catch (e) {
+      /* leave it at the end */
+    }
+  }
+
   // ---- graph: the graph view drawn from folders, not links. Each folder
   // is a hub joined to what is inside it.
 
@@ -3053,7 +3231,15 @@ class WhatsChanged extends Plugin {
       const renderer = view && view.renderer;
       if (!renderer || typeof renderer.setData !== "function" || renderer._adelynn) continue;
       const plugin = this;
-      const saved = { setData: renderer.setData, onNodeClick: renderer.onNodeClick, onNodeHover: renderer.onNodeHover, folders: new Set() };
+      const saved = {
+        setData: renderer.setData,
+        onNodeClick: renderer.onNodeClick,
+        onNodeHover: renderer.onNodeHover,
+        folders: new Set(),
+        info: {},
+        pins: [],
+        textures: new Map(),
+      };
       renderer._adelynn = saved;
       renderer.setData = function (data) {
         let next = data;
@@ -3062,7 +3248,13 @@ class WhatsChanged extends Plugin {
         } catch (e) {
           plugin.log("graph failed: " + (e.stack || e));
         }
-        return saved.setData.call(this, next);
+        const out = saved.setData.call(this, next);
+        try {
+          plugin.dressGraph(this, saved);
+        } catch (e) {
+          plugin.log("graph nodes failed: " + (e.stack || e));
+        }
+        return out;
       };
       renderer.onNodeClick = function (ev, id, type) {
         if (saved.folders.has(id)) {
@@ -3075,11 +3267,38 @@ class WhatsChanged extends Plugin {
         if (saved.folders.has(id)) return;
         if (saved.onNodeHover) return saved.onNodeHover.call(this, ev, id, type);
       };
+      this.addPrivateToggle(view);
       this.redrawGraph(view);
+    }
+    document.body.classList.add("adelynn-graph");
+  }
+
+  addPrivateToggle(view) {
+    try {
+      const filter = view.dataEngine && view.dataEngine.filterOptions;
+      const host = filter && filter.childrenEl;
+      if (!host || host.querySelector(".adelynn-private")) return;
+      const setting = new Setting(host).setName("Private").addToggle((t) =>
+        t.setValue(!!this.data.graphPrivate).onChange((v) => {
+          this.data.graphPrivate = !!v;
+          this.persist();
+          for (const leaf of this.app.workspace.getLeavesOfType("graph")) {
+            const el = leaf.view && leaf.view.contentEl && leaf.view.contentEl.querySelector(".adelynn-private .checkbox-container");
+            if (el) el.classList.toggle("is-enabled", !!v);
+            if (leaf.view) this.redrawGraph(leaf.view);
+          }
+        })
+      );
+      setting.settingEl.addClass("mod-toggle", "adelynn-private");
+      if (typeof filter.setCollapsed === "function") filter.setCollapsed(false, false);
+    } catch (e) {
+      this.log("graph panel failed: " + e);
     }
   }
 
   unpatchGraphs() {
+    document.body.classList.remove("adelynn-graph");
+    document.querySelectorAll(".adelynn-private").forEach((el) => el.remove());
     for (const leaf of this.app.workspace.getLeavesOfType("graph")) {
       const view = leaf.view;
       const renderer = view && view.renderer;
@@ -3089,6 +3308,29 @@ class WhatsChanged extends Plugin {
       renderer.onNodeClick = saved.onNodeClick;
       renderer.onNodeHover = saved.onNodeHover;
       delete renderer._adelynn;
+      for (const node of renderer.nodes || []) {
+        if (!node._adelynn) continue;
+        this.dropGraphIcon(node);
+        this.dropGraphBadge(node);
+        delete node.getDisplayText;
+        delete node.getTextStyle;
+        if (saved.folders.has(node.id)) node.color = null;
+        node.fontDirty = true;
+        delete node.getSize;
+        delete node.render;
+        delete node.clearGraphics;
+        delete node._adelynn;
+      }
+      for (const link of renderer.links || []) {
+        if (!link._adelynn) continue;
+        delete link.render;
+        delete link._adelynn;
+      }
+      try {
+        for (const pin of saved.pins) renderer.worker.postMessage({ forceNode: { id: pin.id, x: null, y: null } });
+      } catch (e) {
+        /* worker gone */
+      }
       this.redrawGraph(view);
     }
   }
@@ -3101,25 +3343,49 @@ class WhatsChanged extends Plugin {
     }
   }
 
+  // Folders become hubs joined to what is inside them. Each shared folder
+  // is its own tree; everything else hangs off the vault.
   folderGraphData(data, view, saved) {
     const vault = this.app.vault;
     const nodes = {};
     const folders = new Set();
-    const rootId = vault.getName();
+    const info = {};
+    // The hub for everything that is not shared. Named so it cannot clash
+    // with a real folder, such as a shared folder named after the vault.
+    let rootId = "Private";
+    while (vault.getAbstractFileByPath(rootId)) rootId += " ";
+    saved.rootId = rootId;
+    const shared = new Set(this.relay.folders().map((f) => f && f.path).filter(Boolean));
+    const depthOf = (folder) => {
+      let d = 0;
+      for (let f = folder; f && !f.isRoot() && !shared.has(f.path); f = f.parent) d++;
+      return d;
+    };
+    const showPrivate = !!this.data.graphPrivate;
+    const isShared = (path) => {
+      for (const root of shared) if (path.startsWith(root + "/")) return true;
+      return false;
+    };
     const add = (file, type, color) => {
       if (GRAPH_SKIP.test(file.path)) return;
+      if (!showPrivate && !isShared(file.path)) return;
       const node = { type, links: {} };
       if (color) node.color = color;
       nodes[file.path] = node;
+      const idOf = (f) => (f.isRoot() ? rootId : f.path);
+      info[file.path] = { depth: depthOf(file.parent) + 1, folder: false, parent: idOf(file.parent) };
       let child = file.path;
       let folder = file.parent;
       while (folder) {
         const id = folder.isRoot() ? rootId : folder.path;
         if (!nodes[id]) {
-          nodes[id] = { type: "tag", links: {} };
+          nodes[id] = { type: "", links: {} };
           folders.add(id);
+          const top = folder.isRoot() || shared.has(folder.path) || !folder.parent;
+          info[id] = { depth: depthOf(folder), folder: true, parent: top ? null : idOf(folder.parent) };
         }
         nodes[id].links[child] = true;
+        if (shared.has(folder.path)) break;
         child = id;
         folder = folder.parent;
       }
@@ -3136,13 +3402,408 @@ class WhatsChanged extends Plugin {
         if (file.extension === "canvas" && !nodes[file.path]) add(file, "attachment", null);
       }
     }
+    // Shared trees sit on the left, private things on the right.
+    const far = 300 + 45 * Math.sqrt(Object.keys(nodes).length);
+    const pins = [];
+    let row = 0;
+    for (const path of shared) {
+      if (nodes[path]) pins.push({ id: path, x: -far, y: row++ * far });
+    }
+    if (nodes[rootId] && pins.length) pins.push({ id: rootId, x: far, y: 0 });
+    // With nothing to keep apart, the shared tree is left to sit in the middle.
+    if (!nodes[rootId] && pins.length === 1) pins.length = 0;
     saved.folders = folders;
+    saved.info = info;
+    saved.pins = pins;
     return Object.assign({}, data, { nodes });
+  }
+
+  // Sizes by depth, folder hubs, file glyphs, tidy labels, and the hubs
+  // held apart.
+  dressGraph(renderer, saved) {
+    const plugin = this;
+    saved.looks = {};
+    for (const node of renderer.nodes || []) {
+      if (node._adelynn) continue;
+      node._adelynn = { sprite: null, key: null, badge: null, alpha: 1 };
+      const proto = Object.getPrototypeOf(node);
+      node.getSize = function () {
+        const i = saved.info[this.id];
+        if (!i) return proto.getSize.call(this);
+        const base = i.folder ? Math.max(20, 44 - 12 * i.depth) : Math.max(15, 19 - 2 * i.depth);
+        return base;
+      };
+      node.getDisplayText = function () {
+        const i = saved.info[this.id];
+        if (!i) return proto.getDisplayText.call(this);
+        let name = this.id.slice(this.id.lastIndexOf("/") + 1);
+        if (!i.folder && name.includes(".")) name = name.slice(0, name.lastIndexOf("."));
+        return name.length > GRAPH_LABEL_MAX ? name.slice(0, GRAPH_LABEL_MAX - 1).trimEnd() + "…" : name;
+      };
+      node.getTextStyle = function () {
+        const style = proto.getTextStyle.call(this);
+        const i = saved.info[this.id];
+        if (!i) return style;
+        try {
+          style.wordWrap = false;
+          if (i.folder) {
+            style.fontSize = Math.max(18, 26 - 4 * i.depth);
+            style.fontWeight = "700";
+          } else {
+            style.fontSize = 16;
+            style.fontWeight = "600";
+          }
+        } catch (e) {
+          /* keep Obsidian's style */
+        }
+        return style;
+      };
+      node.render = function () {
+        proto.render.call(this);
+        try {
+          plugin.drawGraphNode(this, saved);
+        } catch (e) {
+          if (!plugin._graphIconLogged) {
+            plugin._graphIconLogged = true;
+            plugin.log("graph node failed: " + (e.stack || e));
+          }
+        }
+      };
+      node.clearGraphics = function () {
+        plugin.dropGraphIcon(this);
+        plugin.dropGraphBadge(this);
+        return proto.clearGraphics.call(this);
+      };
+      if (node.text) {
+        try {
+          node.text.text = node.getDisplayText();
+        } catch (e) {
+          /* drawn later */
+        }
+      }
+      node.fontDirty = true;
+    }
+    for (const link of renderer.links || []) {
+      if (link._adelynn) continue;
+      link._adelynn = true;
+      const proto = Object.getPrototypeOf(link);
+      link.render = function () {
+        proto.render.call(this);
+        try {
+          plugin.drawGraphLink(this, saved);
+        } catch (e) {
+          /* keep Obsidian's line */
+        }
+      };
+    }
+    if (renderer.worker) {
+      const held = new Set(saved.pins.map((pin) => pin.id));
+      for (const id of saved.held || []) {
+        if (!held.has(id)) renderer.worker.postMessage({ forceNode: { id, x: null, y: null } });
+      }
+      saved.held = held;
+      for (const pin of saved.pins) renderer.worker.postMessage({ forceNode: { id: pin.id, x: pin.x, y: pin.y } });
+      if (!saved.spaced) {
+        saved.spaced = true;
+        renderer.worker.postMessage({ forces: { linkDistance: 150, repelStrength: 2700 }, alpha: 0.3, run: true });
+      }
+    }
+  }
+
+  dropGraphIcon(node) {
+    const mine = node._adelynn;
+    if (!mine || !mine.sprite) return;
+    const sprite = mine.sprite;
+    mine.sprite = null;
+    mine.key = null;
+    try {
+      if (sprite.parent) sprite.parent.removeChild(sprite);
+      sprite.destroy();
+    } catch (e) {
+      /* already gone */
+    }
+  }
+
+  dropGraphBadge(node) {
+    const mine = node._adelynn;
+    if (!mine || !mine.badge) return;
+    const badge = mine.badge;
+    mine.badge = null;
+    try {
+      if (badge.parent) badge.parent.removeChild(badge);
+      badge.destroy();
+    } catch (e) {
+      /* already gone */
+    }
+  }
+
+  // Any CSS colour as a number, or null.
+  cssColor(value) {
+    if (!value || typeof value !== "string") return null;
+    try {
+      const ctx = (this._colorCanvas = this._colorCanvas || document.createElement("canvas")).getContext("2d");
+      ctx.fillStyle = "#010203";
+      ctx.fillStyle = value;
+      const out = ctx.fillStyle;
+      if (out === "#010203" && value.trim().toLowerCase() !== "#010203") return null;
+      return out[0] === "#" && out.length === 7 ? parseInt(out.slice(1), 16) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // The main colour of an emoji, taken from how it is drawn.
+  emojiColor(emoji) {
+    this._emojiColors = this._emojiColors || new Map();
+    if (this._emojiColors.has(emoji)) return this._emojiColors.get(emoji);
+    let color = null;
+    try {
+      const size = 24;
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = '18px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+      ctx.fillText(emoji, size / 2, size / 2 + 1);
+      const px = ctx.getImageData(0, 0, size, size).data;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let n = 0;
+      for (let i = 0; i < px.length; i += 4) {
+        const a = px[i + 3] / 255;
+        if (a < 0.5) continue;
+        const max = Math.max(px[i], px[i + 1], px[i + 2]);
+        const min = Math.min(px[i], px[i + 1], px[i + 2]);
+        // Colourful pixels count for more than greys, so outlines and
+        // highlights do not wash the result out.
+        const w = 0.15 + (max - min) / 255;
+        r += px[i] * w;
+        g += px[i + 1] * w;
+        b += px[i + 2] * w;
+        n += w;
+      }
+      if (n > 0) color = (Math.round(r / n) << 16) | (Math.round(g / n) << 8) | Math.round(b / n);
+    } catch (e) {
+      color = null;
+    }
+    this._emojiColors.set(emoji, color);
+    return color;
+  }
+
+  // What a node should look like: its icon and colour. The colour is the
+  // one set in Iconize, or the emoji's own, or the nearest folder's above.
+  graphLook(id, saved) {
+    const bucket = Math.floor(Date.now() / 3000);
+    if (saved.lookAt !== bucket) {
+      saved.lookAt = bucket;
+      saved.looks = {};
+    }
+    if (saved.looks[id]) return saved.looks[id];
+    const info = saved.info[id];
+    const look = { icon: null, emoji: false, own: null, color: null };
+    saved.looks[id] = look;
+    if (!info) return look;
+    const iz = this.iconize();
+    if (iz && id !== saved.rootId) {
+      const data = iz.getData();
+      const v = data[id];
+      const name = v && typeof v === "object" ? v.iconName : v;
+      if (typeof name === "string" && name) {
+        look.icon = name;
+        let known = null;
+        try {
+          known = iz.api && iz.api.getIconByName ? iz.api.getIconByName(name) : null;
+        } catch (e) {
+          known = null;
+        }
+        look.emoji = !known;
+      }
+    }
+    look.own = this.cssColor(id === saved.rootId ? null : this.graphColorFor(id));
+    if (look.own === null && look.emoji) look.own = this.emojiColor(look.icon);
+    look.color = look.own;
+    if (look.color === null && info.parent && info.parent !== id) look.color = this.graphLook(info.parent, saved).color;
+    return look;
+  }
+
+  graphTexture(PIXI, saved, key, markup) {
+    let texture = saved.textures.get(key);
+    if (!texture) {
+      texture = PIXI.Texture.from("data:image/svg+xml;charset=utf8," + encodeURIComponent(markup));
+      saved.textures.set(key, texture);
+    }
+    return texture;
+  }
+
+  // A white drawing of an icon, coloured later by tinting.
+  graphIconSprite(PIXI, saved, name, emoji) {
+    if (emoji) {
+      const text = new PIXI.Text(name, { fontSize: 96, fontFamily: '"Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif' });
+      text.anchor.set(0.5, 0.5);
+      if (typeof text.updateText === "function") text.updateText(true);
+      return text;
+    }
+    let texture = saved.textures.get("icon|" + name);
+    if (!texture) {
+      let source = null;
+      if (GLYPHS[name]) {
+        source =
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + GLYPHS[name] + "</svg>";
+      } else {
+        const iz = this.iconize();
+        let icon = null;
+        try {
+          icon = iz && iz.api && iz.api.getIconByName ? iz.api.getIconByName(name) : null;
+        } catch (e) {
+          icon = null;
+        }
+        if (!icon) return null;
+        source = icon.svgElement || '<svg viewBox="' + (icon.svgViewbox || "0 0 24 24") + '">' + (icon.svgContent || "") + "</svg>";
+      }
+      const holder = document.createElement("div");
+      holder.innerHTML = source;
+      const svg = holder.querySelector("svg");
+      if (!svg) return null;
+      svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      svg.setAttribute("width", "96");
+      svg.setAttribute("height", "96");
+      if (!svg.getAttribute("viewBox")) svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("stroke-width", "2.5");
+      const markup = new XMLSerializer().serializeToString(svg).split("currentColor").join("#ffffff");
+      texture = this.graphTexture(PIXI, saved, "icon|" + name, markup);
+    }
+    const sprite = new PIXI.Sprite(texture);
+    sprite.anchor.set(0.5, 0.5);
+    return sprite;
+  }
+
+  drawGraphNode(node, saved) {
+    const mine = node._adelynn;
+    const circle = node.circle;
+    const PIXI = window.PIXI;
+    if (!mine || !circle || !PIXI || !node.rendered) return;
+    const info = saved.info[node.id];
+    if (!info) return;
+    const renderer = node.renderer;
+    const colors = renderer.colors || {};
+    const look = this.graphLook(node.id, saved);
+    const shown = circle.alpha;
+    mine.alpha = shown;
+    const radius = node.getSize() * renderer.nodeScale;
+    const kind = info.folder ? null : node.id.endsWith(".canvas") ? "canvas" : node.id.endsWith(".md") ? "doc" : "file";
+
+    // Which drawing, how big, and what colour.
+    let name;
+    let emoji = false;
+    let tint;
+    let scale;
+    let hideDot;
+    if (info.folder) {
+      name = look.icon || (node.id === saved.rootId ? "lock" : "folder");
+      emoji = look.emoji;
+      const fill = look.color !== null ? look.color : (colors.fill && colors.fill.rgb) || 0x888888;
+      // The hub takes the folder's colour; the icon sits on it in
+      // whichever of white or near-black reads better.
+      const want = look.color !== null ? { a: 1, rgb: look.color } : null;
+      if ((node.color && node.color.rgb) !== (want && want.rgb)) node.color = want;
+      const lum = (0.299 * ((fill >> 16) & 255) + 0.587 * ((fill >> 8) & 255) + 0.114 * (fill & 255)) / 255;
+      tint = lum > 0.6 ? 0x1c1c1c : 0xffffff;
+      scale = emoji ? 2.3 : 1.25;
+      hideDot = emoji;
+    } else {
+      name = look.icon || kind;
+      emoji = look.emoji;
+      tint = look.icon ? (look.own !== null ? look.own : (colors.text && colors.text.rgb) || 0xdddddd) : parseInt(BADGES[kind === "file" ? "other" : kind].color.slice(1), 16);
+      scale = 2.3;
+      hideDot = true;
+    }
+
+    const key = name + "|" + (emoji ? "e" : "i");
+    if (mine.key !== key) {
+      this.dropGraphIcon(node);
+      const sprite = this.graphIconSprite(PIXI, saved, name, emoji);
+      mine.key = key;
+      if (sprite) {
+        sprite.eventMode = "none";
+        sprite.zIndex = 1.5;
+        renderer.hanger.addChild(sprite);
+        mine.sprite = sprite;
+      }
+    }
+    const sprite = mine.sprite;
+    if (sprite) {
+      sprite.visible = circle.visible;
+      if (circle.visible) {
+        sprite.x = circle.x;
+        sprite.y = circle.y;
+        const w = sprite.texture && sprite.texture.width > 1 ? sprite.texture.width : 0;
+        const h = sprite.texture && sprite.texture.height > 1 ? sprite.texture.height : 0;
+        if (w && h) sprite.scale.x = sprite.scale.y = (radius * scale) / Math.max(w, h);
+        sprite.alpha = shown;
+        if (!emoji) sprite.tint = tint;
+      }
+      // The dot stays for clicking and dragging but is not seen.
+      if (hideDot) circle.alpha = 0;
+    }
+
+    // Files that carry their own icon also get a corner mark for the type.
+    const badgeKind = !info.folder && look.icon && (kind === "canvas" || kind === "doc") ? kind : null;
+    if (!badgeKind) {
+      if (mine.badge) this.dropGraphBadge(node);
+      return;
+    }
+    if (!mine.badge) {
+      const markup =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 32 32">' +
+        '<rect width="32" height="32" rx="8" fill="' + BADGES[badgeKind].color + '"/>' +
+        '<g transform="translate(4 4)" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+        GLYPHS[badgeKind] +
+        "</g></svg>";
+      const badge = new PIXI.Sprite(this.graphTexture(PIXI, saved, "badge|" + badgeKind, markup));
+      badge.anchor.set(0.5, 0.5);
+      badge.eventMode = "none";
+      badge.zIndex = 1.6;
+      renderer.hanger.addChild(badge);
+      mine.badge = badge;
+    }
+    const badge = mine.badge;
+    badge.visible = circle.visible;
+    if (!circle.visible) return;
+    badge.x = circle.x - radius * 0.8;
+    badge.y = circle.y + radius * 0.8;
+    const bw = badge.texture && badge.texture.width > 1 ? badge.texture.width : 0;
+    if (bw) badge.scale.x = badge.scale.y = Math.max(radius * 0.95, 5 * renderer.nodeScale) / bw;
+    badge.alpha = shown;
+  }
+
+  // Lines take the colour of the folder they hang off, with no arrowheads,
+  // and are thicker between folders.
+  drawGraphLink(link, saved) {
+    if (!link.rendered) return;
+    if (link.arrow) link.arrow.visible = false;
+    const line = link.line;
+    const target = link.target;
+    const source = link.source;
+    if (!line || !target || !source) return;
+    const renderer = link.renderer;
+    const lit = renderer.getHighlightNode && renderer.getHighlightNode();
+    if (!(lit && (lit === source || lit === target))) {
+      const look = this.graphLook(target.id, saved);
+      if (look.color !== null) line.tint = look.color;
+    }
+    const info = saved.info[target.id];
+    if (info && info.folder && line.visible) {
+      const h = line.height * 2.2;
+      line.height = h;
+      line.y = -h / 2;
+    }
   }
 
   revealFolder(id) {
     try {
-      const folder = id === this.app.vault.getName() ? null : this.app.vault.getAbstractFileByPath(id);
+      const folder = this.app.vault.getAbstractFileByPath(id);
       const view = this.explorers()[0];
       if (!folder || !view || typeof view.revealInFolder !== "function") return;
       this.app.workspace.revealLeaf(view.leaf);

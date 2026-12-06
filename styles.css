@@ -126,3 +126,36 @@
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   pointer-events: none;
 }
+
+/* File type marks in the file list: green for canvases, blue for notes. */
+.nav-file-title[data-path$=".canvas"] .nav-file-tag,
+.nav-file-title[data-path$=".md"]::after {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  margin-left: auto;
+  align-self: center;
+  border-radius: 4px;
+  font-size: 0;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 10px 10px;
+}
+.nav-file-title[data-path$=".canvas"] .nav-file-tag {
+  background-color: #3f9142;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='7' height='9' x='3' y='3' rx='1'/%3E%3Crect width='7' height='5' x='14' y='3' rx='1'/%3E%3Crect width='7' height='9' x='14' y='12' rx='1'/%3E%3Crect width='7' height='5' x='3' y='16' rx='1'/%3E%3C/svg%3E");
+}
+.nav-file-title[data-path$=".md"]::after {
+  background-color: #2f7dd1;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'/%3E%3Cpath d='M14 2v4a2 2 0 0 0 2 2h4'/%3E%3Cpath d='M10 9H8'/%3E%3Cpath d='M16 13H8'/%3E%3Cpath d='M16 17H8'/%3E%3C/svg%3E");
+}
+
+/* Graph view panel: only the search box and the Private switch. */
+body.adelynn-graph .workspace-leaf-content[data-type="graph"] .graph-control-section.mod-color-groups,
+body.adelynn-graph .workspace-leaf-content[data-type="graph"] .graph-control-section.mod-display,
+body.adelynn-graph .workspace-leaf-content[data-type="graph"] .graph-control-section.mod-forces,
+body.adelynn-graph .workspace-leaf-content[data-type="graph"] .graph-control-section.mod-filter .setting-item.mod-toggle:not(.adelynn-private) {
+  display: none;
+}
