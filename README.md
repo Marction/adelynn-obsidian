@@ -1,0 +1,15 @@
+# Adelynn
+
+The Obsidian plugin for the Adelynn shared vault. Works alongside the Relay plugin.
+
+- A feed of recent changes to shared notes and canvases, with who made them and when.
+- Canvas cards get a border in the colour of whoever wrote them.
+- Right-click a card or a note for its edit history and who typed which text.
+- Authors can be set by hand; those settings and the feed sync through a `_meta` folder in the shared folder.
+
+Recording changes needs Git and only runs on desktop. Phones show the shared feed, borders and history.
+
+## Install
+
+1. Install and enable the BRAT community plugin.
+2. Add this repository as a beta plugin. BRAT keeps it up to date.
