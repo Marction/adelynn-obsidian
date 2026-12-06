@@ -8,6 +8,8 @@ The Obsidian plugin for the Adelynn shared vault. Works alongside the Relay plug
 - Folder and file icons from Iconize are shared with everyone.
 - Files and folders in the shared folder can be put in your own order (right-click, Move up / Move down).
 - The graph view is drawn from folders. Can be turned off in settings.
+- Images pasted or dropped into shared notes and canvases are saved inside the shared folder.
+- The `_meta` folder is hidden from the file list. Can be shown in settings.
 - Authors can be set by hand; those settings and the feed sync through a `_meta` folder in the shared folder.
 
 Recording changes needs Git and only runs on desktop. Phones show the shared feed, borders and history.

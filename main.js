@@ -18,6 +18,8 @@ const FEED_FILE = "_meta/Feed.md";
 const ICONS_FILE = "_meta/Icons.md";
 const VERSION_FILE = "_meta/Version.md";
 const ORDER_FILE = "_meta/Order.md";
+const IMAGES_DIR = "_meta/Images";
+const ATTACH_BAD = ["/", String.fromCharCode(92), ":", "*", "?", '"', "<", ">", "|", "#", "^", "[", "]"];
 const ORDER_HEADER = "Order of files and folders. Kept by the Adelynn plugin, best left alone.";
 const GRAPH_SKIP = /(^|[/])_meta[/]/;
 const BRAT_UPDATE = "obsidian42-brat:checkForUpdatesAndUpdate";
@@ -981,6 +983,10 @@ class SettingsTab extends PluginSettingTab {
       .setDesc("Colour canvas cards and connections by who made them.")
       .addToggle((t) => t.setValue(!!p.data.borders).onChange((v) => p.setBorders(v)));
     new Setting(c)
+      .setName("Show _meta folder")
+      .setDesc("The folder the plugin keeps its notes and shared images in.")
+      .addToggle((t) => t.setValue(!!p.data.showMeta).onChange((v) => p.setShowMeta(v)));
+    new Setting(c)
       .setName("Folder graph")
       .setDesc("Draw the graph view from folders.")
       .addToggle((t) => t.setValue(p.graphOn()).onChange((v) => p.setFolderGraph(v)));
@@ -1130,6 +1136,7 @@ class WhatsChanged extends Plugin {
       this.registerEvent(this.app.vault.on("rename", touch));
       this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.renamed(file, oldPath)));
       this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.orderRenamed(file, oldPath)));
+      this.patchAttachments();
       const hook = () => {
         this.patchExplorer();
         this.patchGraphs();
@@ -1167,6 +1174,7 @@ class WhatsChanged extends Plugin {
     this.clearBorders();
     this.unpatchExplorer();
     this.unpatchGraphs();
+    this.unpatchAttachments();
     this.data.lastQuit = Date.now();
     this.persist();
   }
@@ -2869,7 +2877,7 @@ class WhatsChanged extends Plugin {
     proto.getSortedFolderItems = function (folder) {
       const items = original.call(this, folder);
       try {
-        return plugin.applyOrder(folder, items);
+        return plugin.hideMeta(folder, plugin.applyOrder(folder, items));
       } catch (e) {
         return items;
       }
@@ -2965,6 +2973,63 @@ class WhatsChanged extends Plugin {
       parent,
       names.map((n) => (n === oldName ? file.name : n))
     );
+  }
+
+  // ---- hidden folder: _meta holds the plugin's own notes and shared
+  // images, so it stays out of the file list unless switched on.
+
+  hideMeta(folder, items) {
+    if (this.data.showMeta || !folder) return items;
+    const roots = this.relay.folders().map((f) => f && f.path);
+    if (!roots.includes(folder.path)) return items;
+    const hidden = folder.path + "/" + IMAGES_DIR.split("/")[0];
+    return items.filter((item) => !(item && item.file && item.file.path === hidden));
+  }
+
+  setShowMeta(on) {
+    this.data.showMeta = !!on;
+    this.persist();
+    this.resortExplorers();
+  }
+
+  // ---- images: anything pasted or dropped into a shared note or canvas is
+  // saved inside the shared folder, so everyone gets the file.
+
+  patchAttachments() {
+    if (this.attachPatch) return;
+    const vault = this.app.vault;
+    if (typeof vault.getAvailablePathForAttachments !== "function" || typeof vault.getAvailablePath !== "function") return;
+    const had = Object.prototype.hasOwnProperty.call(vault, "getAvailablePathForAttachments");
+    const original = vault.getAvailablePathForAttachments;
+    const plugin = this;
+    vault.getAvailablePathForAttachments = async function (name, ext, source) {
+      try {
+        const folder = source && source.path ? plugin.relay.folderFor(source.path) : null;
+        if (folder && folder.path) {
+          const dir = folder.path + "/" + IMAGES_DIR;
+          await plugin.ensureFolder(dir);
+          const clean = String(name || "File")
+            .split("")
+            .filter((ch) => !ATTACH_BAD.includes(ch))
+            .join("")
+            .trim()
+            .slice(0, 200);
+          return this.getAvailablePath(dir + "/" + (clean || "File"), ext);
+        }
+      } catch (e) {
+        plugin.log("attachment path failed: " + e);
+      }
+      return original.call(this, name, ext, source);
+    };
+    this.attachPatch = { had, original };
+  }
+
+  unpatchAttachments() {
+    if (!this.attachPatch) return;
+    const vault = this.app.vault;
+    if (this.attachPatch.had) vault.getAvailablePathForAttachments = this.attachPatch.original;
+    else delete vault.getAvailablePathForAttachments;
+    this.attachPatch = null;
   }
 
   // ---- graph: the graph view drawn from folders, not links. Each folder

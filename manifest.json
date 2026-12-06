@@ -1,7 +1,7 @@
 {
   "id": "adelynn",
   "name": "Adelynn",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "minAppVersion": "1.5.0",
   "description": "Tools for the Adelynn shared vault: a feed of changes, who wrote what, author colours on canvas cards, and edit history. Works with the Relay plugin.",
   "author": "Marction",
